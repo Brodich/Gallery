@@ -7,6 +7,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -34,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -136,41 +138,71 @@ class MainActivity : ComponentActivity() {
                 add(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
                 add(MediaStore.Images.Media.DATE_TAKEN)
                 add(MediaStore.Images.Media.DATE_ADDED)
+                add(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                add(MediaStore.Files.FileColumns.MIME_TYPE)
+                add(MediaStore.Files.FileColumns.DATE_MODIFIED)
             }.toTypedArray()
 
-            val sortOrder = "${MediaStore.Images.Media.DATE_TAKEN} DESC"
+//            val sortOrder = "${MediaStore.Images.Media.DATE_TAKEN} DESC"
 
             val folderMap = mutableMapOf<String, MutableList<Pair<Uri, Long>>>()
             val allList = mutableListOf<Pair<Uri, Long>>()
 
+            val selection = "${MediaStore.Files.FileColumns.MIME_TYPE} LIKE ?"
+            val selectionArgs = arrayOf("image/%")
+
+            val sortOrder = "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
+
+//            val queryUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val queryUri = MediaStore.Files.getContentUri("external")
+
+
             contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                queryUri,
                 projection,
-                null,
-                null,
+                selection,
+                selectionArgs,
                 sortOrder
             )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
-                val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-                val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-                    cursor.getColumnIndexOrThrow(MediaStore.Images.Media.RELATIVE_PATH) else -1
+//                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+//                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
+//                val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+//                val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+//                    cursor.getColumnIndexOrThrow(MediaStore.Images.Media.RELATIVE_PATH) else -1
+
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
+                val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME)
+                val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                    cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.RELATIVE_PATH) else -1
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_ADDED)
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
-                    val date = if (dateCol >= 0) cursor.getLong(dateCol) else System.currentTimeMillis()
-                    val bucket = if (bucketCol >= 0) cursor.getString(bucketCol) ?: "" else ""
-                    val relPath = if (relPathCol >= 0) cursor.getString(relPathCol) ?: "" else ""
+                    val mime = cursor.getString(mimeCol) ?: ""
+                    if (!mime.startsWith("image/")) continue
 
-                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                    val bucket = if (bucketCol >= 0) cursor.getString(bucketCol) ?: "" else ""
+//                    val relPath = if (relPathCol >= 0) cursor.getString(relPathCol) ?: "" else ""
+
+                    val relPath = if (pathCol >= 0) cursor.getString(pathCol) ?: "" else ""
+                    val date = if (dateCol >= 0) cursor.getLong(dateCol) else System.currentTimeMillis()
+
+//                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                    val uri = ContentUris.withAppendedId(queryUri, id)
 
                     val folderKey = when {
-                        relPath.contains("DCIM/Camera", true) -> "Camera"
-                        relPath.contains("DCIM/Camera", true).not() && bucket.contains("Camera", true) -> "Camera"
-                        relPath.contains("Screenshots", true) -> "Screenshots"
-                        bucket.contains("Screenshots", true) -> "Screenshots"
+                        relPath.contains("DCIM/Camera", true) || bucket.contains("Camera", true) -> "Camera"
+                        relPath.contains("Screenshots", true) || bucket.contains("Screenshots", true) -> "Screenshots"
                         else -> "Downloads"
                     }
+//                    val folderKey = when {
+//                        relPath.contains("DCIM/Camera", true) -> "Camera"
+//                        relPath.contains("DCIM/Camera", true).not() && bucket.contains("Camera", true) -> "Camera"
+//                        relPath.contains("Screenshots", true) -> "Screenshots"
+//                        bucket.contains("Screenshots", true) -> "Screenshots"
+//                        else -> "Downloads"
+//                    }
 
                     folderMap.getOrPut(folderKey) { mutableListOf() }.add(uri to date)
                     allList.add(uri to date)
@@ -420,6 +452,9 @@ fun PhotosScreen(folder: GalleryFolder, onBack: () -> Unit) {
                             Glide.with(context)
                                 .load(uri)
                                 .centerCrop()
+                                // thumbnail для low-res
+                                .thumbnail(0.1f)
+                                .placeholder(ColorDrawable(Color.LightGray.toArgb())) // skeleton до загрузки
                                 .into(imageView)
                         },
                         modifier = Modifier.fillMaxSize()
