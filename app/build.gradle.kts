@@ -3,6 +3,8 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 //    alias(libs.plugins.kotlin.kapt)
+    id("org.jetbrains.kotlin.plugin.serialization") version "1.9.24"
+
 }
 
 android {
@@ -52,16 +54,15 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
 
-//    implementation(libs.glide-core)
-//    implementation(libs.glide-compose)
-//    kapt(libs.glide-compiler)
-
 //    implementation("com.github.bumptech.glide:glide:4.16.0")
     implementation("com.github.bumptech.glide:compose:1.0.0-beta01")
 
-//    implementation("com.github.bumptech.glide:glide:4.16.0")
-//    implementation("com.github.bumptech.glide:compose:1.1.1")
-//    kapt("com.github.bumptech.glide:compiler:4.16.0")
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.1")
+
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.6.2")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.2")
+    implementation(libs.androidx.lifecycle.viewmodel.ktx)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

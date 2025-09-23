@@ -7,6 +7,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
@@ -19,6 +20,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -42,23 +44,96 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.bumptech.glide.Glide
+import com.bumptech.glide.load.engine.DiskCacheStrategy
+import java.io.File
+import java.io.FileOutputStream
 import java.lang.Exception
 import kotlin.concurrent.thread
 
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.Serializable
+
+import kotlinx.serialization.*
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.descriptors.*
+import kotlinx.serialization.encoding.*
+
+val Context.dataStore by preferencesDataStore("gallery_prefs")
+
+object UriSerializer : KSerializer<Uri> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("Uri", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: Uri) {
+        encoder.encodeString(value.toString())
+    }
+
+    override fun deserialize(decoder: Decoder): Uri {
+        return decoder.decodeString().toUri()
+    }
+}
+
+// *Примечание для List<Uri>:
+// Обычно, если у вас есть KSerializer<T>, то для List<T> он применяется автоматически.
+// Однако, если возникают проблемы, или для большей явности, можно создать сериализатор для списка:
+object ListUriSerializer : KSerializer<List<Uri>> {
+    private val listSerializer = ListSerializer(UriSerializer)
+    override val descriptor: SerialDescriptor = listSerializer.descriptor
+
+    override fun serialize(encoder: Encoder, value: List<Uri>) {
+        listSerializer.serialize(encoder, value)
+    }
+
+    override fun deserialize(decoder: Decoder): List<Uri> {
+        return listSerializer.deserialize(decoder)
+    }
+}
+
+@Serializable // <-- GalleryFolder помечен
 data class GalleryFolder(
     val name: String,
+    @Serializable(with = UriSerializer::class) // Используем наш сериализатор
     val previewUri: Uri,
     val count: Int,
     val latestDate: Long,
-    val photos: List<Uri>
+    @Serializable(with = ListUriSerializer::class) // Или см. примечание ниже*
+    val photos: List<Uri>,
+
+    // новые поля
+    val description: String = "",
+    val autoByImage: Boolean = true,
+    val autoByDescription: Boolean = false,
+    val isCustom: Boolean = false
 )
 
+
+
 class MainActivity : ComponentActivity() {
+    private lateinit var dataStoreManager: DataStoreManager
 
     // mutable list observed by Compose
-    private val _folders = mutableStateListOf<GalleryFolder>()
-    val folders: List<GalleryFolder> get() = _folders
+//    private val _folders = mutableStateListOf<GalleryFolder>()
+//    val folders: List<GalleryFolder> get() = _folders
+
+//    private val _folders = MutableStateFlow<List<GalleryFolder>>(emptyList())
+//    val folders: StateFlow<List<GalleryFolder>> = _folders
 
     // permission launcher
     private val requestPermissionLauncher =
@@ -70,8 +145,17 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val _systemFolders = mutableStateListOf<GalleryFolder>()
+    private val systemFolders: List<GalleryFolder> get() = _systemFolders
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        dataStoreManager = DataStoreManager(this)
+
+        // создаём ViewModel с dataStoreManager
+        val factory = GalleryViewModelFactory(dataStoreManager)
+        val viewModel: GalleryViewModel by viewModels { factory }
+
 
         // если нужно, запросим разрешение при старте
         val neededPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -88,10 +172,19 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+//            val folders by viewModel.folders.collectAsState()
+            val userFolders by viewModel.folders.collectAsState()
+            val foldersToShow = systemFolders + userFolders
+
             AppContent(
-                folders = folders,
-                onFolderClick = { folder -> openFolderScreen(folder) },
-                onAddCustomFolder = { name, uris -> addCustomFolder(name, uris) }
+                folders = foldersToShow
+//            AppContent(
+//                folders = folders
+                ,onFolderClick = { folder -> openFolderScreen(folder) }
+//                onAddCustomFolder = { folder -> addCustomFolder(folder) }
+                ,onAddCustomFolder = { folder -> viewModel.addCustomFolder(folder) }
+
+//                ,dataStoreManager = dataStoreManager
             )
         }
     }
@@ -102,35 +195,15 @@ class MainActivity : ComponentActivity() {
         // (logic handled in Compose via callbacks)
     }
 
-    // Добавляем пользовательский альбом (выбраные uri) — вызывается из Compose
-    fun addCustomFolder(name: String, uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        // Попытка взять persistable permission (если возможно)
-        for (uri in uris) {
-            try {
-                // если этот uri поддерживает persistable permission
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (e: Exception) {
-                // ignore
-            }
-        }
-        val latest = System.currentTimeMillis()
-        val folder = GalleryFolder(
-            name = name.ifBlank { "Custom" },
-            previewUri = uris.first(),
-            count = uris.size,
-            latestDate = latest,
-            photos = uris.toList()
-        )
-        // добавляем в начало
-        runOnUiThread {
-            _folders.add(0, folder)
-        }
-    }
+
+
+
 
     // Асинхронная загрузка медиа и группировка в альбомы
     private fun loadMediaAsync() {
         thread {
+//            val foldersList = mutableListOf<GalleryFolder>()
+
             val projection = mutableListOf<String>().apply {
                 add(MediaStore.Images.Media._ID)
                 // RELATIVE_PATH доступен API 29+, добавим, если есть
@@ -196,13 +269,6 @@ class MainActivity : ComponentActivity() {
                         relPath.contains("Screenshots", true) || bucket.contains("Screenshots", true) -> "Screenshots"
                         else -> "Downloads"
                     }
-//                    val folderKey = when {
-//                        relPath.contains("DCIM/Camera", true) -> "Camera"
-//                        relPath.contains("DCIM/Camera", true).not() && bucket.contains("Camera", true) -> "Camera"
-//                        relPath.contains("Screenshots", true) -> "Screenshots"
-//                        bucket.contains("Screenshots", true) -> "Screenshots"
-//                        else -> "Downloads"
-//                    }
 
                     folderMap.getOrPut(folderKey) { mutableListOf() }.add(uri to date)
                     allList.add(uri to date)
@@ -270,23 +336,33 @@ class MainActivity : ComponentActivity() {
             // Если какие-то каталоги отсутствуют — всё равно хотим показать карточки (пустые),
             // но пользователь сказал что у него есть фото, поэтому обычно foldersList не пуст.
             // Обновляем состояние UI
+//            runOnUiThread {
+//                _folders.clear()
+//                // вставляем в порядке Camera, Screenshots, Downloads, All (если существуют)
+//                // Если не хотим пропускать отсутствующие, можем добавить заглушки; но пока только реальные.
+//                _folders.addAll(foldersList)
+//            }
             runOnUiThread {
-                _folders.clear()
-                // вставляем в порядке Camera, Screenshots, Downloads, All (если существуют)
-                // Если не хотим пропускать отсутствующие, можем добавить заглушки; но пока только реальные.
-                _folders.addAll(foldersList)
+                _systemFolders.clear()
+                _systemFolders.addAll(foldersList)
             }
+
+//            systemFolders = foldersList
+
         }
     }
 }
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppContent(
     folders: List<GalleryFolder>,
     onFolderClick: (GalleryFolder) -> Unit,
-    onAddCustomFolder: (String, List<Uri>) -> Unit
+    onAddCustomFolder: (GalleryFolder) -> Unit
+//    , dataStoreManager: DataStoreManager
 ) {
+//    val customFolders by dataStoreManager.customFolders.collectAsState(initial = emptyList())
     var selectedFolder by remember { mutableStateOf<GalleryFolder?>(null) }
     val context = LocalContext.current
 
@@ -314,7 +390,17 @@ fun AppContent(
                     } catch (_: Exception) { }
                 }
             }
-            onAddCustomFolder(pendingFolderName.ifBlank { "Custom" }, uris)
+
+            val folder = GalleryFolder(
+                name = pendingFolderName.ifBlank { "Custom" },
+                previewUri = uris.first(),
+                count = uris.size,
+                latestDate = System.currentTimeMillis(),
+                photos = uris
+            )
+
+            onAddCustomFolder(folder)   // 👈 теперь сразу готовый объект
+//            onAddCustomFolder(pendingFolderName.ifBlank { "Custom" }, uris)
             showAddDialog = false
             pendingFolderName = ""
         } else {
@@ -405,6 +491,52 @@ fun AppContent(
     }
 }
 
+//fun addCustomFolder(folder: GalleryFolder) {
+//    if (folder.photos.isEmpty()) return
+//
+//    // даём права на доступ к фоткам
+//    for (uri in folder.photos) {
+//        try {
+//            contentResolver.takePersistableUriPermission(
+//                uri,
+//                Intent.FLAG_GRANT_READ_URI_PERMISSION
+//            )
+//        } catch (_: Exception) { }
+//    }
+//
+//    runOnUiThread {
+//        _folders.add(0, folder)
+//
+//        // тут же сохраняем обновлённый список в DataStore
+////            lifecycleScope.launch {
+////                dataStoreManager.saveFolders(_folders) // <- твой метод сохранения
+////            }
+//    }
+//}
+
+class DataStoreManager(private val context: Context) {
+    private val CUSTOM_FOLDERS_KEY = stringPreferencesKey("custom_folders")
+    private val json = Json { ignoreUnknownKeys = true }
+
+    val customFolders: Flow<List<GalleryFolder>> = context.dataStore.data
+        .map { prefs ->
+            prefs[CUSTOM_FOLDERS_KEY]?.let { jsonStr ->
+                try {
+                    json.decodeFromString<List<GalleryFolder>>(jsonStr)
+                } catch (e: Exception) {
+                    emptyList()
+                }
+            } ?: emptyList()
+        }
+
+    suspend fun saveFolders(folders: List<GalleryFolder>) {
+        context.dataStore.edit { prefs ->
+            prefs[CUSTOM_FOLDERS_KEY] = json.encodeToString(folders)
+        }
+    }
+}
+
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhotosScreen(folder: GalleryFolder, onBack: () -> Unit) {
@@ -451,10 +583,11 @@ fun PhotosScreen(folder: GalleryFolder, onBack: () -> Unit) {
                         update = { imageView ->
                             Glide.with(context)
                                 .load(uri)
-                                .centerCrop()
                                 // thumbnail для low-res
                                 .thumbnail(0.1f)
                                 .placeholder(ColorDrawable(Color.LightGray.toArgb())) // skeleton до загрузки
+                                .centerCrop()
+                                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
                                 .into(imageView)
                         },
                         modifier = Modifier.fillMaxSize()
@@ -467,7 +600,12 @@ fun PhotosScreen(folder: GalleryFolder, onBack: () -> Unit) {
 
 @Composable
 fun GalleryFoldersScreen(folders: List<GalleryFolder>, onFolderClick: (GalleryFolder) -> Unit) {
+
+//fun GalleryScreen(vm: GalleryViewModel = viewModel()) {
+
     val spacing: Dp = 8.dp
+
+//    val customFolders by vm.customFolders.collectAsState()
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
@@ -534,5 +672,65 @@ fun GalleryFoldersScreen(folders: List<GalleryFolder>, onFolderClick: (GalleryFo
                 }
             }
         }
+    }
+}
+
+class GalleryViewModel(
+    private val dataStoreManager: DataStoreManager
+) : ViewModel() {
+
+    // состояние — список папок
+    private val _folders = MutableStateFlow<List<GalleryFolder>>(emptyList())
+    val folders: StateFlow<List<GalleryFolder>> = _folders.asStateFlow()
+
+    init {
+        // при старте загружаем сохранённые папки из DataStore
+        viewModelScope.launch {
+            dataStoreManager.customFolders.collect { saved ->
+                _folders.value = saved
+            }
+        }
+    }
+
+    fun addCustomFolder(folder: GalleryFolder) {
+        viewModelScope.launch {
+            val updated = listOf(folder) + _folders.value
+//            dataStoreManager.saveCustomFolders(updated)
+            dataStoreManager.saveFolders(updated)
+            _folders.value = updated
+        }
+    }
+
+    fun deleteFolder(folder: GalleryFolder) {
+        viewModelScope.launch {
+            val updated = _folders.value.filter { it != folder }
+//            dataStoreManager.saveCustomFolders(updated)
+            dataStoreManager.saveFolders(updated)
+
+            _folders.value = updated
+        }
+    }
+
+    fun updateFolder(old: GalleryFolder, new: GalleryFolder) {
+        viewModelScope.launch {
+            val updated = _folders.value.map { if (it == old) new else it }
+            dataStoreManager.saveFolders(updated)
+//            dataStoreManager.saveCustomFolders(updated)
+            _folders.value = updated
+        }
+    }
+}
+
+
+
+class GalleryViewModelFactory(
+    private val dataStoreManager: DataStoreManager
+) : ViewModelProvider.Factory {
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(GalleryViewModel::class.java)) {
+            @Suppress("UNCHECKED_CAST")
+            return GalleryViewModel(dataStoreManager) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class")
     }
 }
