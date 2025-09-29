@@ -2,12 +2,12 @@
 package com.example.galleryshittogether
 
 import android.Manifest
+import android.R
 import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
@@ -17,20 +17,28 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,7 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -47,18 +54,14 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
-import java.io.File
-import java.io.FileOutputStream
 import java.lang.Exception
 import kotlin.concurrent.thread
 
-import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,7 +70,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.Serializable
 
@@ -75,6 +77,11 @@ import kotlinx.serialization.*
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
+
+//import com.google.accompanist.swipetodismiss.SwipeToDismiss
+//import com.google.accompanist.swipetodismiss.DismissDirection
+//import com.google.accompanist.swipetodismiss.DismissValue
+//import com.google.accompanist.swipetodismiss.rememberDismissState
 
 val Context.dataStore by preferencesDataStore("gallery_prefs")
 
@@ -106,6 +113,7 @@ object ListUriSerializer : KSerializer<List<Uri>> {
     }
 }
 
+//MutableList
 @Serializable // <-- GalleryFolder помечен
 data class GalleryFolder(
     val name: String,
@@ -116,6 +124,8 @@ data class GalleryFolder(
     @Serializable(with = ListUriSerializer::class) // Или см. примечание ниже*
     val photos: List<Uri>,
 
+//    val mode_embedding: String? = "static",
+//    val embedding: Long?,
     // новые поля
     val description: String = "",
     val autoByImage: Boolean = true,
@@ -123,17 +133,20 @@ data class GalleryFolder(
     val isCustom: Boolean = false
 )
 
+//@Serializable // <-- GalleryFolder помечен
+data class Photo(
+    @Serializable(with = UriSerializer::class) // Используем наш сериализатор
+    val photos: Uri,
+
+    // новые поля
+    val reznet_embending: R.integer? = null,
+    val facenet_embending: R.integer? = null // эмбендинг лица у фотки может быть нулом, не все фотки это лица
+
+)
 
 
 class MainActivity : ComponentActivity() {
     private lateinit var dataStoreManager: DataStoreManager
-
-    // mutable list observed by Compose
-//    private val _folders = mutableStateListOf<GalleryFolder>()
-//    val folders: List<GalleryFolder> get() = _folders
-
-//    private val _folders = MutableStateFlow<List<GalleryFolder>>(emptyList())
-//    val folders: StateFlow<List<GalleryFolder>> = _folders
 
     // permission launcher
     private val requestPermissionLauncher =
@@ -174,17 +187,13 @@ class MainActivity : ComponentActivity() {
         setContent {
 //            val folders by viewModel.folders.collectAsState()
             val userFolders by viewModel.folders.collectAsState()
-            val foldersToShow = systemFolders + userFolders
+//            val foldersToShow = systemFolders + userFolders
+            val foldersToShow = userFolders
 
             AppContent(
-                folders = foldersToShow
-//            AppContent(
-//                folders = folders
-                ,onFolderClick = { folder -> openFolderScreen(folder) }
-//                onAddCustomFolder = { folder -> addCustomFolder(folder) }
-                ,onAddCustomFolder = { folder -> viewModel.addCustomFolder(folder) }
+                foldersToShow = foldersToShow
+                , viewModel = viewModel
 
-//                ,dataStoreManager = dataStoreManager
             )
         }
     }
@@ -194,9 +203,6 @@ class MainActivity : ComponentActivity() {
         // мы уже передаём обработчик в composable, поэтому тут ничего не делаем.
         // (logic handled in Compose via callbacks)
     }
-
-
-
 
 
     // Асинхронная загрузка медиа и группировка в альбомы
@@ -237,12 +243,6 @@ class MainActivity : ComponentActivity() {
                 selectionArgs,
                 sortOrder
             )?.use { cursor ->
-//                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-//                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
-//                val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-//                val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-//                    cursor.getColumnIndexOrThrow(MediaStore.Images.Media.RELATIVE_PATH) else -1
-
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
                 val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME)
@@ -353,203 +353,496 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppContent(
-    folders: List<GalleryFolder>,
-    onFolderClick: (GalleryFolder) -> Unit,
-    onAddCustomFolder: (GalleryFolder) -> Unit
-//    , dataStoreManager: DataStoreManager
+    viewModel: GalleryViewModel,
+    foldersToShow: List<GalleryFolder>
 ) {
-//    val customFolders by dataStoreManager.customFolders.collectAsState(initial = emptyList())
-    var selectedFolder by remember { mutableStateOf<GalleryFolder?>(null) }
-    val context = LocalContext.current
+//    val systemFolders = remember { mutableStateListOf<GalleryFolder>() } // системные папки
+//    val userFolders by viewModel.folders.collectAsState()
+//    val foldersToShow = systemFolders + userFolders
 
-    // launcher для выбора нескольких изображений (создание кастомной папки)
-    val pickMultipleLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris: List<Uri> ->
-        // result handled in dialog by storing tempName in closure — to simplify, use composition local state below
+    var selectedFolder by remember { mutableStateOf<GalleryFolder?>(null) }
+    var folderToEdit by remember { mutableStateOf<GalleryFolder?>(null) }
+    var folderToDelete by remember { mutableStateOf<GalleryFolder?>(null) }
+    var showDialog by remember { mutableStateOf(false) }
+
+    val onBackDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val onBack = {
+        onBackDispatcher?.onBackPressed() ?: run { selectedFolder = null }
     }
 
-    // We'll implement picker inside AddFolderDialog using its own launcher so we can pass the folder name.
-    // For now, manage dialog state:
-    var showAddDialog by remember { mutableStateOf(false) }
-    var pendingFolderName by remember { mutableStateOf("") }
-
-    // Separate launcher defined here so we can access pendingFolderName
-    val pickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris != null && uris.isNotEmpty()) {
-            // try to persist permission
-            val act = context as? Activity
-            if (act != null) {
-                for (u in uris) {
-                    try {
-                        act.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    } catch (_: Exception) { }
+    Scaffold(
+//        topBar = {
+//            TopAppBar(
+//                title = { Text("Gallery") },
+//                actions = {
+//                    IconButton(onClick = { showDialog = true }) {
+//                        Icon(Icons.Default.Add, contentDescription = "Add folder")
+//                    }
+//                }
+//            )
+//        }
+    ) { padding ->
+        Box(Modifier.padding(padding)) {
+            when {
+                selectedFolder != null -> {
+                    BackHandler {
+                        selectedFolder = null
+                    }
+                    PhotosScreen(
+                        folder = selectedFolder!!,
+                        onBack = { selectedFolder = null },
+                        viewModel = viewModel
+                    )
                 }
+
+                foldersToShow.isEmpty() -> LoadingScreen()
+
+                else -> GalleryFoldersGrid(
+                    folders = foldersToShow,
+                    onFolderClick = { selectedFolder = it },
+                    onFolderLongClick = { folderToEdit = it },
+                    onAddFolder = { showDialog = true }
+                )
             }
-
-            val folder = GalleryFolder(
-                name = pendingFolderName.ifBlank { "Custom" },
-                previewUri = uris.first(),
-                count = uris.size,
-                latestDate = System.currentTimeMillis(),
-                photos = uris
-            )
-
-            onAddCustomFolder(folder)   // 👈 теперь сразу готовый объект
-//            onAddCustomFolder(pendingFolderName.ifBlank { "Custom" }, uris)
-            showAddDialog = false
-            pendingFolderName = ""
-        } else {
-            // no selection
-            showAddDialog = false
-            pendingFolderName = ""
         }
     }
+
+    // Универсальный диалог создания/редактирования
+    if (showDialog || folderToEdit != null) {
+        FolderDialog(
+            folder = folderToEdit,
+            onDismiss = {
+                showDialog = false
+                folderToEdit = null
+            },
+            onConfirm = { folder ->
+                if (folderToEdit != null) {
+                    viewModel.updateFolder(folderToEdit!!, folder)
+                } else {
+                    viewModel.addCustomFolder(folder)
+                }
+                showDialog = false
+                folderToEdit = null
+            }
+        )
+    }
+
+    // Диалог удаления
+    folderToDelete?.let { folder ->
+        ShowDeleteConfirmation(
+            folder = folder,
+            onConfirm = {
+                viewModel.deleteFolder(folder)
+                folderToDelete = null
+            },
+            onDismiss = { folderToDelete = null }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GalleryFoldersGrid(
+    folders: List<GalleryFolder>,
+    onFolderClick: (GalleryFolder) -> Unit,
+    onFolderLongClick: (GalleryFolder) -> Unit,
+    onAddFolder: () -> Unit
+
+) {
+    val spacing: Dp = 8.dp
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Gallery") },
+                title = { Text("Gallery") }
+                ,
                 actions = {
-                    IconButton(onClick = { showAddDialog = true }) {
+                    IconButton(onClick = onAddFolder) {
                         Icon(Icons.Default.Add, contentDescription = "Add folder")
                     }
                 }
             )
         }
     ) { padding ->
-        Box(modifier = Modifier.padding(padding)) {
-            if (selectedFolder != null) {
-                // photos screen
-                PhotosScreen(folder = selectedFolder!!, onBack = { selectedFolder = null })
-            } else {
-                // main folders screen
-                if (folders.isEmpty()) {
-                    // show loading / placeholder
+        Box(Modifier.padding(padding)) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(spacing),
+                verticalArrangement = Arrangement.spacedBy(spacing),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(folders) { folder ->
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        CircularProgressIndicator()
-                        Spacer(Modifier.height(12.dp))
-                        Text("Загрузка фотографий...")
-                    }
-                } else {
-                    GalleryFoldersScreen(folders = folders, onFolderClick = { folder ->
-                        selectedFolder = folder
-                    })
-                }
-            }
-
-            if (showAddDialog) {
-                AlertDialog(
-                    onDismissRequest = { showAddDialog = false },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            // launch document picker for images
-                            // allow multiple selection, MIME types image/*
-                            pendingFolderName = pendingFolderName.ifBlank { "Custom" }
-                            pickLauncher.launch(arrayOf("image/*"))
-                        }) {
-                            Text("Выбрать фотографии")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = {
-                            showAddDialog = false
-                            pendingFolderName = ""
-                        }) {
-                            Text("Отмена")
-                        }
-                    },
-                    title = { Text("Создать папку") },
-                    text = {
-                        Column {
-                            Text("Введите название папки:")
-                            Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = pendingFolderName,
-                                onValueChange = { pendingFolderName = it },
-                                placeholder = { Text("Название") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { onFolderClick(folder) },
+                                onLongClick = { onFolderLongClick(folder) }
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("После нажатия \"Выбрать фотографии\" откроется выбор изображений.")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.LightGray)
+                        ) {
+                            if (folder.previewUri == Uri.EMPTY) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) { Text(folder.name) }
+                            } else {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        ImageView(ctx).apply {
+                                            scaleType = ImageView.ScaleType.CENTER_CROP
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                        }
+                                    },
+                                    update = { imageView ->
+                                        Glide.with(imageView.context)
+                                            .load(folder.previewUri)
+                                            .centerCrop()
+                                            .into(imageView)
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                folder.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1
+                            )
+                            Text(
+                                "${folder.count}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.Gray
+                            )
                         }
                     }
-                )
+                }
             }
         }
     }
 }
 
-//fun addCustomFolder(folder: GalleryFolder) {
-//    if (folder.photos.isEmpty()) return
-//
-//    // даём права на доступ к фоткам
-//    for (uri in folder.photos) {
-//        try {
-//            contentResolver.takePersistableUriPermission(
-//                uri,
-//                Intent.FLAG_GRANT_READ_URI_PERMISSION
-//            )
-//        } catch (_: Exception) { }
-//    }
-//
-//    runOnUiThread {
-//        _folders.add(0, folder)
-//
-//        // тут же сохраняем обновлённый список в DataStore
-////            lifecycleScope.launch {
-////                dataStoreManager.saveFolders(_folders) // <- твой метод сохранения
-////            }
-//    }
+
+
+@Composable
+fun LoadingScreen() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        CircularProgressIndicator()
+        Spacer(Modifier.height(12.dp))
+        Text("Загрузка фотографий...")
+    }
+}
+
+@Composable
+fun showEditFolderDialog(
+    folder: GalleryFolder,
+    onDismiss: () -> Unit = {},
+    onConfirm: (GalleryFolder) -> Unit
+) {
+    var name by remember { mutableStateOf(folder.name) }
+    var description by remember { mutableStateOf(folder.description) }
+    var autoByImage by remember { mutableStateOf(folder.autoByImage) }
+    var autoByDescription by remember { mutableStateOf(folder.autoByDescription) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Свойства папки") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Название") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Описание") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                val autoEnabled = autoByImage || autoByDescription
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = autoEnabled, onCheckedChange = null)
+                    Text("Автодобавлять в папку фотографии, похожие по:")
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
+                    Checkbox(
+                        checked = autoByImage,
+                        onCheckedChange = { autoByImage = it }
+                    )
+                    Text("Изображению")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
+                    Checkbox(
+                        checked = autoByDescription,
+                        onCheckedChange = { autoByDescription = it }
+                    )
+                    Text("Текста описания папки")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onConfirm(folder.copy(
+                    name = name,
+                    description = description,
+                    autoByImage = autoByImage,
+                    autoByDescription = autoByDescription
+                ))
+            }) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        }
+    )
+}
+
+//@Composable
+//fun showFolderOptionsDialog(folder: GalleryFolder, onDismiss: () -> Unit, onDelete: @Composable () -> Unit, onEdit: @Composable () -> Unit) {
+//    AlertDialog(
+//        onDismissRequest = onDismiss,
+//        title = { Text(folder.name) },
+//        text = {
+//            Column {
+//                Text("Выберите действие:")
+//                Spacer(Modifier.height(12.dp))
+//                Button(onClick = onDelete as () -> Unit, modifier = Modifier.fillMaxWidth()) {
+//                    Text("Удалить папку")
+//                }
+//                Spacer(Modifier.height(8.dp))
+//                Button(onClick = onEdit as () -> Unit, modifier = Modifier.fillMaxWidth()) {
+//                    Text("Свойства папки")
+//                }
+//            }
+//        },
+//        confirmButton = {},
+//        dismissButton = {
+//            TextButton(onClick = onDismiss) { Text("Отмена") }
+//        }
+//    )
 //}
 
-class DataStoreManager(private val context: Context) {
-    private val CUSTOM_FOLDERS_KEY = stringPreferencesKey("custom_folders")
-    private val json = Json { ignoreUnknownKeys = true }
-
-    val customFolders: Flow<List<GalleryFolder>> = context.dataStore.data
-        .map { prefs ->
-            prefs[CUSTOM_FOLDERS_KEY]?.let { jsonStr ->
-                try {
-                    json.decodeFromString<List<GalleryFolder>>(jsonStr)
-                } catch (e: Exception) {
-                    emptyList()
-                }
-            } ?: emptyList()
+@Composable
+fun ShowDeleteConfirmation(folder: GalleryFolder, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Удалить папку?") },
+        text = { Text("Фотографии останутся, но папка будет удалена.") },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text("Удалить") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
         }
-
-    suspend fun saveFolders(folders: List<GalleryFolder>) {
-        context.dataStore.edit { prefs ->
-            prefs[CUSTOM_FOLDERS_KEY] = json.encodeToString(folders)
-        }
-    }
+    )
 }
+
+@Composable
+fun editFolderDialog(folder: GalleryFolder, onDismiss: () -> Unit, onSave: (GalleryFolder) -> Unit) {
+    var name by remember { mutableStateOf(folder.name) }
+    var description by remember { mutableStateOf(folder.description) }
+    var autoByImage by remember { mutableStateOf(folder.autoByImage) }
+    var autoByDescription by remember { mutableStateOf(folder.autoByDescription) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Свойства папки") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Название папки") },
+                    singleLine = true
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Описание") },
+                    singleLine = false,
+                    modifier = Modifier.height(80.dp)
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val autoEnabled = autoByImage || autoByDescription
+                    Checkbox(checked = autoEnabled, onCheckedChange = null)
+                    Text("Автодобавлять по:")
+                }
+                Row(modifier = Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = autoByImage, onCheckedChange = { autoByImage = it })
+                    Text("Изображению")
+                }
+                Row(modifier = Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = autoByDescription, onCheckedChange = { autoByDescription = it })
+                    Text("Текста описания")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(folder.copy(
+                    name = name,
+                    description = description,
+                    autoByImage = autoByImage,
+                    autoByDescription = autoByDescription
+                ))
+            }) { Text("Сохранить") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        }
+    )
+}
+
 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PhotosScreen(folder: GalleryFolder, onBack: () -> Unit) {
+fun PhotosScreen(
+    folder: GalleryFolder,
+    onBack: () -> Unit,
+    viewModel: GalleryViewModel
+
+) {
     val context = LocalContext.current
+
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showEditDialog by remember { mutableStateOf(false) }
+
+
+    var selectionMode by remember { mutableStateOf(false) }
+    val selectedUris = remember { mutableStateListOf<Uri>() }
+
+    val currentFolder by viewModel.folders.collectAsState()
+    val folderState = currentFolder.first { it.name == folder.name } // или по id
+
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(folder.name) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                title = {
+                    if (selectionMode) {
+                        Text("${selectedUris.size} выбрано")
+                    } else {
+                        Text(folder.name)
                     }
+                },
+                navigationIcon = {
+                    IconButton(onClick = {
+                        if (selectionMode) {
+                            selectionMode = false
+                            selectedUris.clear()
+                        } else {
+                            onBack()
+                        }
+                    }) {
+                        Icon(
+                            imageVector = if (selectionMode) Icons.Default.Close else Icons.Default.ArrowBack,
+                            contentDescription = "Back"
+                        )
+                    }
+                },
+                actions = {
+                    if (selectionMode) {
+                        IconButton(onClick = {
+                            // заглушка для шаринга
+                            // sharePhotos(context, selectedUris)
+                        }) {
+                            Icon(Icons.Default.Share, contentDescription = "Share")
+                        }
+                        IconButton(onClick = {
+                            // заглушка для удаления
+                            viewModel.deleteFromFolder(folder, selectedUris.toList())
+                            selectionMode = false
+                            selectedUris.clear()
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete")
+                        }
+                    }
+
+                    // Показываем кнопки только для пользовательской папки
+                    if (folder.isCustom) {
+                        Box {
+                            IconButton(onClick = { menuExpanded = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Menu")
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Автодобавление фото") },
+                                    onClick = {
+                                        menuExpanded = false
+//                                        showEditDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Редактировать папку") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        showEditDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Удалить из папки") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        viewModel.deleteFromFolder(folder, selectedUris.toList())
+                                        selectionMode = false
+                                        selectedUris.clear()
+
+//                                        showEditDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Удалить папку") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        viewModel.deleteFolder(folder)
+                                        onBack() // возвращаемся назад
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                 }
             )
         }
@@ -563,11 +856,33 @@ fun PhotosScreen(folder: GalleryFolder, onBack: () -> Unit) {
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            items(folder.photos) { uri ->
+            items(folderState.photos) { uri ->
+                val isSelected = uri in selectedUris
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
+                        .combinedClickable(
+                            onClick = {
+                                if (selectionMode) {
+                                    if (isSelected) selectedUris.remove(uri)
+                                    else selectedUris.add(uri)
+
+                                    if (selectedUris.isEmpty()) {
+                                        selectionMode = false
+                                    }
+                                } else {
+                                    // Обычное открытие фотки (пока заглушка)
+                                }
+                            },
+                            onLongClick = {
+                                if (!selectionMode) {
+                                    selectionMode = true
+                                    selectedUris.add(uri)
+                                }
+                            }
+                        )
                 ) {
                     // AndroidView + ImageView + Glide ensures consistent centerCrop behavior
                     AndroidView(
@@ -592,88 +907,169 @@ fun PhotosScreen(folder: GalleryFolder, onBack: () -> Unit) {
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                }
-            }
-        }
-    }
-}
 
-@Composable
-fun GalleryFoldersScreen(folders: List<GalleryFolder>, onFolderClick: (GalleryFolder) -> Unit) {
-
-//fun GalleryScreen(vm: GalleryViewModel = viewModel()) {
-
-    val spacing: Dp = 8.dp
-
-//    val customFolders by vm.customFolders.collectAsState()
-
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
-        contentPadding = PaddingValues(spacing),
-        verticalArrangement = Arrangement.spacedBy(spacing),
-        horizontalArrangement = Arrangement.spacedBy(spacing),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        items(folders) { folder ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onFolderClick(folder) }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.LightGray)
-                ) {
-                    if (folder.previewUri == Uri.EMPTY) {
-                        // placeholder
+                    if (selectionMode) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize(),
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(24.dp)
+                                .background(Color.White, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(folder.name)
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Selected",
+                                    tint = Color.Blue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
-                    } else {
-                        AndroidView(
-                            factory = { ctx ->
-                                ImageView(ctx).apply {
-                                    scaleType = ImageView.ScaleType.CENTER_CROP
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                    )
-                                }
-                            },
-                            update = { imageView ->
-                                Glide.with(imageView.context)
-                                    .load(folder.previewUri)
-                                    .centerCrop()
-                                    .into(imageView)
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
                     }
-                }
-
-                Spacer(Modifier.height(6.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(text = folder.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                    Text(text = "${folder.count}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
             }
         }
     }
+    if (showEditDialog) {
+        showEditFolderDialog(
+            folder = folder,
+            onConfirm = { updated -> viewModel.updateFolder(folder, updated) },
+            onDismiss = { showEditDialog = false }
+        )
+    }
 }
+
+
+@Composable
+fun FolderDialog(
+    folder: GalleryFolder? = null, // null = создание, иначе редактирование
+    onDismiss: () -> Unit,
+    onConfirm: (GalleryFolder) -> Unit
+) {
+    val context = LocalContext.current
+
+    var name by remember { mutableStateOf(folder?.name ?: "") }
+    var description by remember { mutableStateOf(folder?.description ?: "") }
+    var autoByImage by remember { mutableStateOf(folder?.autoByImage ?: true) }
+    var autoByDescription by remember { mutableStateOf(folder?.autoByDescription ?: false) }
+    var selectedUris by remember { mutableStateOf(folder?.photos ?: emptyList<Uri>()) }
+
+    // Лаунчер выбора фото
+    val pickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            val act = context as? Activity
+            act?.let {
+                uris.forEach { u ->
+                    try {
+                        it.contentResolver.takePersistableUriPermission(
+                            u,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) { }
+                }
+            }
+            selectedUris = uris
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (folder == null) "Создать папку" else "Редактировать папку") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Название папки") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Описание") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+
+                val autoEnabled = autoByImage || autoByDescription
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = autoEnabled, onCheckedChange = null)
+                    Text("Автодобавлять по:")
+                }
+                Row(modifier = Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = autoByImage, onCheckedChange = { autoByImage = it })
+                    Text("Изображению")
+                }
+                Row(modifier = Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = autoByDescription, onCheckedChange = { autoByDescription = it })
+                    Text("Текста описания")
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { pickLauncher.launch(arrayOf("image/*")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (selectedUris.isEmpty()) "Выбрать фотографии" else "${selectedUris.size} фото выбрано")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (name.isBlank() || selectedUris.isEmpty()) return@TextButton
+                    val newFolder = GalleryFolder(
+                        name = name,
+                        previewUri = selectedUris.first(),
+                        count = selectedUris.size,
+                        latestDate = System.currentTimeMillis(),
+                        photos = selectedUris,
+                        description = description,
+                        autoByImage = autoByImage,
+                        autoByDescription = autoByDescription,
+                        isCustom = true
+                    )
+                    onConfirm(newFolder)
+                    onDismiss()
+                }
+            ) {
+                Text(if (folder == null) "Создать" else "Сохранить")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        }
+    )
+}
+
+
+class DataStoreManager(private val context: Context) {
+    private val CUSTOM_FOLDERS_KEY = stringPreferencesKey("custom_folders")
+    private val json = Json { ignoreUnknownKeys = true }
+
+    val customFolders: Flow<List<GalleryFolder>> = context.dataStore.data
+        .map { prefs ->
+            prefs[CUSTOM_FOLDERS_KEY]?.let { jsonStr ->
+                try {
+                    json.decodeFromString<List<GalleryFolder>>(jsonStr)
+                } catch (e: Exception) {
+                    emptyList()
+                }
+            } ?: emptyList()
+        }
+
+    suspend fun saveFolders(folders: List<GalleryFolder>) {
+        context.dataStore.edit { prefs ->
+            prefs[CUSTOM_FOLDERS_KEY] = json.encodeToString(folders)
+        }
+    }
+}
+
 
 class GalleryViewModel(
     private val dataStoreManager: DataStoreManager
@@ -683,6 +1079,10 @@ class GalleryViewModel(
     private val _folders = MutableStateFlow<List<GalleryFolder>>(emptyList())
     val folders: StateFlow<List<GalleryFolder>> = _folders.asStateFlow()
 
+    // Тут можно хранить выделенные фотки
+    private val _selectedUris = mutableStateListOf<Uri>()
+    val selectedUris: List<Uri> get() = _selectedUris
+
     init {
         // при старте загружаем сохранённые папки из DataStore
         viewModelScope.launch {
@@ -690,6 +1090,63 @@ class GalleryViewModel(
                 _folders.value = saved
             }
         }
+    }
+
+    fun toggleSelection(uri: Uri) {
+        if (_selectedUris.contains(uri)) {
+            _selectedUris.remove(uri)
+        } else {
+            _selectedUris.add(uri)
+        }
+    }
+
+    fun clearSelection() {
+        _selectedUris.clear()
+    }
+
+    // Удаление из папки (например, просто убираем из списка в UI)
+    fun deleteFromFolder(folder: GalleryFolder, uris: List<Uri>) {
+        val updatedPhotos = folder.photos.filterNot { it in uris }
+
+        val newPreview = if (updatedPhotos.isNotEmpty()) {
+            updatedPhotos.first() // or last, or random
+        } else {
+            Uri.parse("android.resource://com.example.galleryshittogether/drawable/placeholder")
+        }
+
+        val updatedFolder = folder.copy(
+            photos = updatedPhotos,
+            count = folder.count - uris.size,
+            previewUri = newPreview
+        )
+
+        val updatedList = _folders.value.map { if (it == folder) updatedFolder else it }
+
+        viewModelScope.launch {
+            dataStoreManager.saveFolders(updatedList) // 💾 сохраняем в DataStore
+            _folders.value = updatedList
+        }
+
+        clearSelection()
+    }
+
+    fun addToFolder(folder: GalleryFolder, newPhotos: List<Uri>): GalleryFolder {
+        return folder.copy(
+            photos = folder.photos + newPhotos // объединяем списки
+        )
+    }
+
+    // Удаление с устройства (пока заглушка)
+    fun deleteFromDevice(uris: List<Uri>) {
+        // TODO: реализовать через ContentResolver
+        println("Удаляем с устройства: $uris")
+        clearSelection()
+    }
+
+    // Шеринг (пока заглушка)
+    fun sharePhotos(uris: List<Uri>) {
+        // TODO: реализовать через Intent.ACTION_SEND
+        println("Шерим: $uris")
     }
 
     fun addCustomFolder(folder: GalleryFolder) {
@@ -710,6 +1167,12 @@ class GalleryViewModel(
             _folders.value = updated
         }
     }
+
+//    fun updateFolder(updated: GalleryFolder) {
+//        _folders.value = _folders.value.map { folder ->
+//            if (folder.path == updated.path) updated else folder
+//        }
+//    }
 
     fun updateFolder(old: GalleryFolder, new: GalleryFolder) {
         viewModelScope.launch {
