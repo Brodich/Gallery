@@ -3,7 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools"
     package="com.example.galleryshittogether"
     android:versionCode="1"
-    android:versionName="1.0">
+    android:debuggable="true"
+    android:versionName="1.0"
+    tools:ignore="HardcodedDebugMode">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
 

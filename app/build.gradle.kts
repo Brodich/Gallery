@@ -8,8 +8,13 @@ plugins {
 }
 
 android {
+//    lint {
+//        checkReleaseBuilds = false
+//        abortOnError = false
+//    }
     namespace = "com.example.galleryshittogether"
     compileSdk = 36
+//    ndkVersion = "27.0.11718014"  // или новее
 
     defaultConfig {
         applicationId = "com.example.galleryshittogether"
@@ -22,6 +27,18 @@ android {
     }
 
     buildTypes {
+//        getByName("debug") {
+//            isDebuggable = true
+//            isMinifyEnabled = false
+//        }
+//        getByName("release") {
+//            isDebuggable = true
+//            isMinifyEnabled = false
+//            proguardFiles(
+//                getDefaultProguardFile("proguard-android-optimize.txt"),
+//                "proguard-rules.pro"
+//            )
+//        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -45,6 +62,11 @@ android {
 
 
 dependencies {
+    configurations.all {
+        exclude(group = "com.google.ai.edge.litert", module = "litert-api")
+        exclude(group = "com.google.ai.edge.litert", module = "litert-support")
+    }
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -64,7 +86,26 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.2")
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.compose.foundation)
-    
+
+
+//    implementation("org.tensorflow:tensorflow-lite:0.0.0-nightly")
+//    implementation("org.tensorflow:tensorflow-lite-support:0.0.0-nightly")
+//    implementation("org.tensorflow:tensorflow-lite-metadata:0.0.0-nightly")
+
+    //noinspection Aligned16KB
+    implementation("org.tensorflow:tensorflow-lite:2.17.0")
+    implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
+    implementation("org.tensorflow:tensorflow-lite-metadata:0.4.4")
+//    implementation(libs.firebase.crashlytics.buildtools)
+
+
+//    implementation("com.github.kittinunf.fuel:fuel:2.2.0")
+//    implementation("com.github.kittinunf.fuel:fuel-android:2.2.0")
+//    implementation("com.github.kittinunf.fuel:fuel-gson:2.2.0")
+    implementation("com.google.code.gson:gson:2.8.2")
+
+    implementation("io.coil-kt:coil-compose:2.6.0")
+
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
