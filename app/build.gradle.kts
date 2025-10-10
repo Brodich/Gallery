@@ -4,7 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 //    alias(libs.plugins.kotlin.kapt)
     id("org.jetbrains.kotlin.plugin.serialization") version "1.9.24"
-
+    id("kotlin-kapt")
 }
 
 android {
@@ -98,7 +98,11 @@ dependencies {
     implementation("org.tensorflow:tensorflow-lite-metadata:0.4.4")
 //    implementation(libs.firebase.crashlytics.buildtools)
 
+    val room_version = "2.8.2"
 
+    implementation("androidx.room:room-runtime:$room_version")
+    kapt("androidx.room:room-compiler:$room_version")
+    implementation("androidx.room:room-ktx:${room_version}")
 //    implementation("com.github.kittinunf.fuel:fuel:2.2.0")
 //    implementation("com.github.kittinunf.fuel:fuel-android:2.2.0")
 //    implementation("com.github.kittinunf.fuel:fuel-gson:2.2.0")
