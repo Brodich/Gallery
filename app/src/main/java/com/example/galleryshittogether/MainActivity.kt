@@ -106,7 +106,10 @@ data class GalleryFolder(
     val description: String = "",
     val autoByImage: Boolean = true,
     val autoByDescription: Boolean = false,
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+
+    // <-- новый опциональный центройд (float list). null = ещё не вычислен.
+    val centroid: List<Float>? = null
 )
 
 //@Serializable // <-- GalleryFolder помечен
@@ -140,8 +143,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         dataStoreManager = DataStoreManager(this)
-        Log.d("MYDBG", "onCreate called, BuildConfig.DEBUG=pohui")
-        Log.e("hui", "govno")
+        Log.e("DEBUG", "onCreate called, BuildConfig.DEBUG=pohui")
+        Log.e("DEBUG", "govno")
+
+//        Log.isLoggable("DEBUG", 1)
+        Log.println(Log.DEBUG, "DEBUG", "my message");
 
         // ---------- ИНИЦИАЛИЗАЦИЯ EmbeddingProvider и репозитория ----------
         // Инициализируем синглтон-экстрактор (загрузит модель один раз)
@@ -151,7 +157,6 @@ class MainActivity : ComponentActivity() {
             Log.e("MYDBG", "EmbeddingProvider.init failed: ${e.message}", e)
         }
 
-        Log.e("hui", "govno2")
         // Создаём DB и Repository
         try {
             val db = EmbeddingDatabase.getInstance(applicationContext)
@@ -159,7 +164,6 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             Log.e("hui", "DB init error: ${e.message}", e)
         }
-        Log.e("hui", "govno3")
         val db = EmbeddingDatabase.getInstance(applicationContext)
 
         val embeddingRepository = EmbeddingRepository(db) { EmbeddingProvider.get() }
@@ -203,7 +207,7 @@ class MainActivity : ComponentActivity() {
                 val existingEmb = withContext(Dispatchers.IO) { embeddingRepository.getAll() }
                 val existingCount = existingEmb.size
 
-                Log.d("MYDBG", "Всего фото = $totalImages, уже проиндексировано = $existingCount")
+                Log.e("MYDBG", "Всего фото = $totalImages, уже проиндексировано = $existingCount")
 
                 if (existingCount < totalImages) {
                     val missing = totalImages - existingCount
@@ -217,7 +221,7 @@ class MainActivity : ComponentActivity() {
                             targetWidth = 224,
                             targetHeight = 224,
                             onProgress = { processed, total ->
-//                                Log.d("MYDBG", "Index progress: $processed / $total")
+//                                Log.e("MYDBG", "Index progress: $processed / $total")
                             }
                         )
                     }
@@ -226,7 +230,7 @@ class MainActivity : ComponentActivity() {
                         Toast.makeText(this@MainActivity, "Индекс обновлён", Toast.LENGTH_SHORT).show()
                     }
                 } else {
-                    Log.d("MYDBG", "Индекс в порядке — ничего делать не нужно")
+                    Log.e("MYDBG", "Индекс в порядке — ничего делать не нужно")
                 }
 
             } catch (e: Exception) {
@@ -251,13 +255,6 @@ class MainActivity : ComponentActivity() {
         EmbeddingProvider.close()
         super.onDestroy()
     }
-
-    private fun openFolderScreen(folder: GalleryFolder) {
-        // просто переключаем UI внутри Compose через mutable state —
-        // мы уже передаём обработчик в composable, поэтому тут ничего не делаем.
-        // (logic handled in Compose via callbacks)
-    }
-
 
     // Асинхронная загрузка медиа и группировка в альбомы
     private fun loadMediaAsync() {
@@ -288,7 +285,6 @@ class MainActivity : ComponentActivity() {
 
 //            val queryUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val queryUri = MediaStore.Files.getContentUri("external")
-
 
             contentResolver.query(
                 queryUri,
@@ -504,11 +500,161 @@ class GalleryViewModel(
         println("Шерим: $uris")
     }
 
+    // helper: усреднить список FloatArray -> FloatArray
+    private fun averageEmbeddings(list: List<FloatArray>): FloatArray {
+        val size = list.first().size
+        val res = FloatArray(size)
+        for (arr in list) {
+            for (i in 0 until size) res[i] += arr[i]
+        }
+        for (i in 0 until size) res[i] = res[i] / list.size.toFloat()
+        return res
+    }
+
+    /**
+     * Попытаться вычислить центройд для папки (если есть эмбеддинги хотя бы для одной фотки).
+     * Сохраняет обновлённую версию папки в DataStore и обновляет _folders.
+     * Возвращает true если центройд посчитан и сохранен.
+     */
+//    fun computeAndSaveCentroid(folder: GalleryFolder, onResult: ((Boolean) -> Unit)? = null) {
+//        viewModelScope.launch(Dispatchers.IO) {
+//            try {
+//                // получаем эмбеддинги для фоток папки
+//                val listEmb = folder.photos.mapNotNull { uri ->
+//                    try {
+//                        embeddingRepository.getByUri(uri.toString())?.embedding
+//                    } catch (e: Exception) {
+//                        Log.e("hui", "computeAndSaveCentroid: embeddingRepository${e}")
+//                        null
+//                    }
+//                }
+//                Log.e("hui", "computeCentroid=====${listEmb}")
+//                Log.e("hui", "folder.photos=====${folder.photos}")
+//                if (listEmb.isEmpty()) {
+//                    Log.e("hui", "computeCentroid: no embeddings found for folder=${folder.name}")
+//                    withContext(Dispatchers.Main) { onResult?.invoke(false) }
+//                    return@launch
+//                }
+//
+//                val centroidArr = averageEmbeddings(listEmb)
+//                val centroidList = centroidArr.toList()
+//                val updatedFolder = folder.copy(centroid = centroidList)
+//
+//                // сохраняем в DataStore
+//                val updatedList = _folders.value.map { if (it == folder) updatedFolder else it }
+//                dataStoreManager.saveFolders(updatedList)
+//                withContext(Dispatchers.Main) {
+//                    _folders.value = updatedList
+//                    Log.e("hui", "computeCentroid: saved centroid for ${folder.name}, len=${centroidArr.size}")
+//                    onResult?.invoke(true)
+//                }
+//            } catch (e: Exception) {
+//                Log.e("hui", "computeCentroid failed: ${e.message}", e)
+//                withContext(Dispatchers.Main) { onResult?.invoke(false) }
+//            }
+//        }
+//        // отладка — проверьте один URI (в UI, после создания папки)
+//        viewModelScope.launch(Dispatchers.IO) {
+//            val sample = folder.photos.firstOrNull()?.toString()
+//            sample?.let {
+//                val byUri = embeddingRepository.getByUri(it)
+//                Log.e("MYDBG", "getByUri($it) => ${byUri != null}, size=${byUri?.embedding?.size}")
+//                val all = embeddingRepository.getAll()
+//                Log.e("MYDBG", "Total embeddings in DB = ${all.size}. Sample head: ${all.take(5).map { it.uri }}")
+//            }
+//        }
+//
+//    }
+    fun computeAndSaveCentroid(context: Context, folder: GalleryFolder, onResult: ((Boolean)->Unit)? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val embeddings = mutableListOf<FloatArray>()
+                var missing = 0
+
+                for (uri in folder.photos) {
+                    val uriStr = uri.toString()
+                    // сначала пробуем прочитать уже готовый embedding
+                    val embEntity = embeddingRepository.getByUriRobust(uriStr)
+                    if (embEntity != null) {
+                        embeddings.add(embEntity.embedding)
+                        continue
+                    }
+
+                    // нет — попробуем создать для этого uri (если возможно)
+                    val created = try {
+                        embeddingRepository.ensureEmbeddingForUri(context = context, uri = uri) // <- НУЖЕН context
+                    } catch (e: Exception) {
+                        Log.e("GalleryViewModel", "ensureEmbedding error for $uri: ${e.message}", e)
+                        false
+                    }
+
+                    if (created) {
+                        embeddingRepository.getByUriRobust(uriStr)?.let { embeddings.add(it.embedding) }
+                    } else {
+                        missing++
+                    }
+                }
+
+                if (embeddings.isEmpty()) {
+                    Log.d("GalleryViewModel", "computeCentroid: no embeddings after attempts for folder=${folder.name}, missing=$missing")
+                    withContext(Dispatchers.Main) { onResult?.invoke(false) }
+                    return@launch
+                }
+
+                // average
+                val size = embeddings.first().size
+                val centroid = FloatArray(size)
+                for (e in embeddings) for (i in 0 until size) centroid[i] += e[i]
+                for (i in 0 until size) centroid[i] = centroid[i] / embeddings.size.toFloat()
+
+                val updatedFolder = folder.copy(centroid = centroid.toList())
+                val updatedList = _folders.value.map { if (it == folder) updatedFolder else it }
+                dataStoreManager.saveFolders(updatedList)
+                withContext(Dispatchers.Main) {
+                    _folders.value = updatedList
+                    onResult?.invoke(true)
+                }
+            } catch (e: Exception) {
+                Log.e("GalleryViewModel", "computeCentroid failed: ${e.message}", e)
+                withContext(Dispatchers.Main) { onResult?.invoke(false) }
+            }
+        }
+    }
+
+
+    /**
+     * Быстрый синхронный запрос (не suspend) — возвращает centroid если уже есть в сохранённой версии папки.
+     */
+    fun getSavedCentroid(folder: GalleryFolder): FloatArray? {
+        return folder.centroid?.let { it.toFloatArray() }
+    }
+
     fun addCustomFolder(folder: GalleryFolder) {
         viewModelScope.launch {
             val updated = listOf(folder) + _folders.value
             dataStoreManager.saveFolders(updated)
             _folders.value = updated
+
+            // Запускаем вычисление центройда в фоне (если в БД есть эмбеддинги для фото)
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val embeddings = folder.photos.mapNotNull { uri ->
+                        embeddingRepository.getByUri(uri.toString())?.embedding
+                    }
+                    if (embeddings.isNotEmpty()) {
+                        val centroid = averageEmbeddings(embeddings)
+                        val centroidList = centroid.toList()
+                        val newFolder = folder.copy(centroid = centroidList)
+                        // Обновляем сохранённый список в DataStore
+                        val updated2 = listOf(newFolder) + _folders.value.filter { it != folder }
+                        dataStoreManager.saveFolders(updated2)
+                        withContext(Dispatchers.Main) { _folders.value = updated2 }
+                    }
+                } catch (e: Exception) {
+                    // логируем, но не ломаем UI
+                    Log.e("hui", "compute centroid failed: ${e.message}", e)
+                }
+            }
         }
     }
 
@@ -525,40 +671,29 @@ class GalleryViewModel(
             val updated = _folders.value.map { if (it == old) new else it }
             dataStoreManager.saveFolders(updated)
             _folders.value = updated
+
+            // Если фото изменились — пересчитать центройд
+            if (old.photos != new.photos) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    try {
+                        val embeddings = new.photos.mapNotNull { uri ->
+                            embeddingRepository.getByUri(uri.toString())?.embedding
+                        }
+                        val updatedFolder = if (embeddings.isNotEmpty()) {
+                            val centroid = averageEmbeddings(embeddings)
+                            new.copy(centroid = centroid.toList())
+                        } else new.copy(centroid = null)
+
+                        val updatedList = _folders.value.map { if (it == new) updatedFolder else it }
+                        dataStoreManager.saveFolders(updatedList)
+                        withContext(Dispatchers.Main) { _folders.value = updatedList }
+                    } catch (e: Exception) {
+                        Log.e("GalleryViewModel", "recompute centroid failed: ${e.message}", e)
+                    }
+                }
+            }
         }
     }
-
-    // ----------------- Новые методы, использующие EmbeddingRepository -----------------
-
-    /**
-     * Запускает построение индекса для всех изображений в галерее (в фоне).
-     * onProgress вызывается в background-е.
-     */
-//    fun startBuildIndexForAllImages(context: Context, onProgress: ((Int, Int) -> Unit)? = null) {
-//        viewModelScope.launch(Dispatchers.IO) {
-//            try {
-//                val allUris = getAllImageUrisFromGallery(context)
-//                embeddingRepository.buildIndexFromUris(context, allUris, 224, 224, onProgress)
-//            } catch (e: Exception) {
-//                // логируем ошибку
-//                e.printStackTrace()
-//            }
-//        }
-//    }
-//
-//    /**
-//     * Быстрый поиск похожих: принимает embedding (который ты можешь получить через EmbeddingProvider.get().extractEmbedding(...))
-//     * и возвращает список uri+score. Выполняется в IO.
-//     */
-//    fun findSimilarAsync(embedding: FloatArray, topK: Int = 5, callback: (List<Pair<String, Float>>) -> Unit) {
-//        viewModelScope.launch(Dispatchers.IO) {
-//            val res = embeddingRepository.findSimilar(embedding, topK)
-//            // возвращаем в главном потоке
-//            viewModelScope.launch(Dispatchers.Main) {
-//                callback(res)
-//            }
-//        }
-//    }
 }
 
 

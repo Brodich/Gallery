@@ -386,10 +386,105 @@ class EmbeddingRepository(
     suspend fun getAll(): List<ImageEmbedding> {
         return dao.getAll().map { ImageEmbedding(it.uri, byteArrayToFloatArray(it.embedding)) }
     }
+    // robust get: попробуем несколько вариантов ключа
+    suspend fun getByUriRobust(uriStr: String): ImageEmbedding? {
+        // 1) прямой
+        dao.getByUri(uriStr)?.let { return ImageEmbedding(it.uri, byteArrayToFloatArray(it.embedding)) }
 
-    suspend fun getByUri(uri: String): ImageEmbedding? {
-        return dao.getByUri(uri)?.let { ImageEmbedding(it.uri, byteArrayToFloatArray(it.embedding)) }
+        // 2) нормализованный вариант (используем существующую normalizeUri)
+        val normalized = normalizeUri(Uri.parse(uriStr))
+        if (normalized != uriStr) {
+            dao.getByUri(normalized)?.let { return ImageEmbedding(it.uri, byteArrayToFloatArray(it.embedding)) }
+        }
+
+        // 3) если uri выглядит как DocumentsContract (image%3A<ID>), попробуем собрать media URI
+        try {
+            val lower = uriStr.lowercase()
+            if (lower.contains("image%3a") || lower.contains("image:")) {
+                // извлечём id
+                val id = Uri.parse(uriStr).lastPathSegment
+                    ?.substringAfter("image%3A")
+                    ?.substringAfter("image:")
+                if (!id.isNullOrBlank()) {
+                    val mediaUri = "content://media/external/images/media/$id"
+                    dao.getByUri(mediaUri)?.let { return ImageEmbedding(it.uri, byteArrayToFloatArray(it.embedding)) }
+                }
+            }
+        } catch (e: Exception) {
+            // ничего — просто не возвращаем
+        }
+
+        // 4) пробуем ещё один normalize на Uri.parse(uriStr).toString()
+        runCatching {
+            val reparsed = Uri.parse(uriStr).toString()
+            if (reparsed != uriStr) {
+                dao.getByUri(reparsed)?.let { return ImageEmbedding(it.uri, byteArrayToFloatArray(it.embedding)) }
+            }
+        }
+
+        // не нашли
+        return null
     }
+
+    /**
+     * Убедиться, что для конкретного URI есть эмбеддинг в БД.
+     * Если нет — попытается вычислить его (вызовет buildIndexFromUris для единичного URI).
+     * Возвращает true если эмбеддинг существует или был успешно создан.
+     */
+    suspend fun ensureEmbeddingForUri(context: Context, uri: Uri, targetWidth: Int = 224, targetHeight: Int = 224): Boolean {
+        // быстрый check
+        val existing = getByUriRobust(uri.toString())
+        if (existing != null) return true
+
+        // Попытаемся построить эмбеддинг прямо сейчас для этого URI (будет записан в БД)
+        return try {
+            // buildIndexFromUris ожидает List<Uri>, безопасно для одиночного вызова
+            buildIndexFromUris(context, listOf(uri), targetWidth = targetWidth, targetHeight = targetHeight, onProgress = null)
+            // проверим снова
+            getByUriRobust(uri.toString()) != null
+        } catch (e: Exception) {
+            Log.e("EmbeddingRepository", "ensureEmbeddingForUri failed for $uri : ${e.message}", e)
+            false
+        }
+    }
+
+//    suspend fun getByUri(uri: String): ImageEmbedding? {
+//        return dao.getByUri(uri)?.let { ImageEmbedding(it.uri, byteArrayToFloatArray(it.embedding)) }
+//    }
+suspend fun getByUri(uri: String): ImageEmbedding? {
+    // Шаг 1. Смотрим, что пришло
+    val existing = getByUriRobust(uri.toString())
+    Log.e("hui", "existing: $existing")
+
+
+
+    Log.e("hui", "Запрос uri: $uri")
+
+    // Шаг 2. Запрашиваем из DAO
+    val entity = dao.getByUri(uri)
+    Log.e("hui", "Результат из DAO: $entity")
+
+    // Шаг 3. Проверяем, есть ли embedding
+    if (entity == null) {
+        Log.e("hui", "Элемент не найден в базе")
+        return null
+    }
+
+    // Шаг 4. Преобразуем embedding
+    val floatArray = try {
+        byteArrayToFloatArray(entity.embedding)
+    } catch (e: Exception) {
+        Log.e("hui", "Ошибка при преобразовании embedding", e)
+        return null
+    }
+    Log.e("hui", "floatArray длина: ${floatArray.size}")
+
+    // Шаг 5. Собираем финальный объект
+    val imageEmbedding = ImageEmbedding(entity.uri, floatArray)
+    Log.e("hui", "Создан ImageEmbedding: $imageEmbedding")
+
+    return imageEmbedding
+}
 
     suspend fun deleteByUri(uri: String) {
         dao.deleteByUri(uri)

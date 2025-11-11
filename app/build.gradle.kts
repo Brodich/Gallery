@@ -27,10 +27,10 @@ android {
     }
 
     buildTypes {
-//        getByName("debug") {
-//            isDebuggable = true
-//            isMinifyEnabled = false
-//        }
+        getByName("debug") {
+            isDebuggable = true
+            isMinifyEnabled = false
+        }
 //        getByName("release") {
 //            isDebuggable = true
 //            isMinifyEnabled = false
